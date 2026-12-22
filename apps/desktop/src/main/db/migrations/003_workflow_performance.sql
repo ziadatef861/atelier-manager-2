@@ -1,0 +1,11 @@
+ALTER TABLE categories ADD COLUMN inherit_prep INTEGER NOT NULL DEFAULT 0 CHECK(inherit_prep IN (0,1));
+ALTER TABLE categories ADD COLUMN inherit_cleaning INTEGER NOT NULL DEFAULT 0 CHECK(inherit_cleaning IN (0,1));
+ALTER TABLE reminder_log ADD COLUMN notified_at TEXT;
+CREATE INDEX idx_photos_item ON item_photos(item_id,id);
+CREATE INDEX idx_ledger_order ON ledger_entries(order_id,class);
+CREATE INDEX idx_ledger_line ON ledger_entries(line_id,class);
+CREATE INDEX idx_lines_order ON order_lines(order_id);
+CREATE INDEX idx_fees_order ON fees(order_id,line_id);
+CREATE INDEX idx_items_category_status ON items(category_id,status);
+CREATE INDEX idx_appointments_dates ON appointments(start_at,end_at,status);
+CREATE INDEX idx_commissions_employee_salary ON commission_entries(employee_id,salary_record_id,created_at);

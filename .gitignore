@@ -1,0 +1,9 @@
+node_modules/
+**/build/
+**/dist/
+**/release/
+**/.test-data/
+.env
+*.private.pem
+*.key.enc
+secrets/

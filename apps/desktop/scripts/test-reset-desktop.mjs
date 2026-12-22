@@ -1,0 +1,29 @@
+import {_electron as electron} from 'playwright';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+const directory=await fs.mkdtemp(path.resolve('.test-data/reset-desktop-'));
+const launch=()=>electron.launch({executablePath:path.resolve('release/win-unpacked/Atelier Manager.exe'),env:{...process.env,ATELIER_TEST_DATA:directory}});
+let app=await launch();
+try{
+ let page=await app.firstWindow();await page.waitForFunction(()=>!!window.atelier);
+ await page.evaluate(async()=>{const call=(action,payload)=>window.atelier.invoke(action,payload);await call('auth.setup',{name:'Reset test',password:'Reset-admin-123'});await call('auth.worker',{name:'Reset worker',password:'Reset-worker-123'});const category=await call('category.save',{type:'dress',name_en:'Reset stock',name_ar:'مخزون اختبار'});const item=await call('item.save',{category_id:category.id,name_en:'Reset dress',name_ar:'فستان اختبار',sale_price:10000});const customer=await call('customer.save',{name:'Reset customer',phone:'01001234567'});let order=await call('order.create',{customer_id:customer.id,lines:[{item_id:item.id,kind:'sale'}]});order=await call('order.confirm',{id:order.id});await call('order.payment',{order_id:order.id,amount:10000,method:'cash'});await call('auth.logout');await call('auth.login',{role:'worker',password:'Reset-worker-123'});});
+ await page.reload();await page.getByRole('navigation').waitFor();assert.equal(await page.getByRole('button',{name:'Settings',exact:true}).count(),0);assert.equal(await page.getByRole('button',{name:'Reset All Data',exact:true}).count(),0);
+ const blocked=await page.evaluate(async()=>{try{await window.atelier.invoke('system.resetAllData',{password:'Reset-admin-123',confirmed:true});return false;}catch{return true;}});assert.equal(blocked,true);
+ await page.evaluate(async()=>{await window.atelier.invoke('auth.logout');await window.atelier.invoke('auth.login',{role:'admin',password:'Reset-admin-123'});});await page.reload();await page.getByRole('navigation').getByRole('button',{name:'Settings',exact:true}).click();
+ const reset=page.getByRole('button',{name:'Reset All Data',exact:true});await reset.scrollIntoViewIfNeeded();assert.equal(await reset.evaluate(el=>getComputedStyle(el).fontWeight),'800');assert.equal(await reset.evaluate(el=>getComputedStyle(el).color),'rgb(185, 28, 54)');await page.screenshot({path:'artifacts/reset-settings-en.png',fullPage:true});
+ await reset.click();const modal=page.getByRole('dialog');assert.equal(await modal.getByRole('button',{name:'Reset All Data',exact:true}).isEnabled(),false);await modal.getByLabel('Current administrator password').fill('wrong');await modal.getByRole('checkbox').check();await modal.getByRole('button',{name:'Reset All Data',exact:true}).click();await modal.getByRole('alert').waitFor();assert.equal(await fs.access(path.join(directory,'.reset-request.json')).then(()=>true,()=>false),false);
+ const untouched=await page.evaluate(async()=>({items:(await window.atelier.invoke('item.list')).length,orders:(await window.atelier.invoke('order.list')).length}));assert.deepEqual(untouched,{items:1,orders:1});
+ await modal.getByRole('button',{name:'Cancel',exact:true}).click();await page.getByRole('button',{name:'العربية',exact:true}).click();await page.getByRole('button',{name:'حذف جميع البيانات',exact:true}).scrollIntoViewIfNeeded();await page.screenshot({path:'artifacts/reset-settings-ar.png',fullPage:true});await page.getByRole('button',{name:'English',exact:true}).click();
+ await page.getByRole('button',{name:'Reset All Data',exact:true}).click();await page.getByLabel('Current administrator password').fill('Reset-admin-123');await page.getByRole('dialog').getByRole('checkbox').check();
+ await fs.mkdir(path.join(directory,'photos'),{recursive:true});await fs.writeFile(path.join(directory,'photos','old-private.txt'),'private');await fs.mkdir(path.join(directory,'backups'),{recursive:true});await fs.writeFile(path.join(directory,'backups','old-backup.atelier'),'old data');
+ // Observe real shutdown, then launch the same profile under test control instead of leaving a detached process.
+ await app.evaluate(({app})=>{app.relaunch=()=>{};});const closed=app.waitForEvent('close');await page.getByRole('dialog').getByRole('button',{name:'Reset All Data',exact:true}).click();await closed;
+ assert.equal(await fs.access(path.join(directory,'.reset-request.json')).then(()=>true,()=>false),true);
+ app=await launch();page=await app.firstWindow();await page.getByRole('heading',{name:'Welcome to your atelier',exact:true}).waitFor();
+ assert.equal(await page.evaluate(async()=>(await window.atelier.invoke('auth.status')).initialized),false);
+ for(const name of ['photos/old-private.txt','backups/old-backup.atelier','.reset-request.json'])assert.equal(await fs.access(path.join(directory,name)).then(()=>true,()=>false),false,name);
+ await page.evaluate(()=>window.atelier.invoke('auth.setup',{name:'New shop',password:'New-admin-password'}));
+ const fresh=await page.evaluate(async()=>({items:(await window.atelier.invoke('item.list')).length,orders:(await window.atelier.invoke('order.list')).length,customers:(await window.atelier.invoke('customer.list')).length,shop:(await window.atelier.invoke('settings.get')).shop_name}));assert.deepEqual(fresh,{items:0,orders:0,customers:0,shop:'Atelier Manager'});
+ await fs.writeFile('artifacts/reset-desktop-results.json',JSON.stringify({workerHiddenAndBlocked:true,passwordRequired:true,wrongPasswordPreservedData:true,boldRedStyle:true,bilingual:true,restartToFirstSetup:true,localFilesRemoved:true,fresh},null,2));console.log('PASS admin-only reset, password check, red/bold styling, Arabic, protected data on failure, restart and empty first-time setup.');
+}finally{await app.close().catch(()=>undefined);}

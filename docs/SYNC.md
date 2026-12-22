@@ -1,0 +1,7 @@
+# Sync: implemented core and outstanding integration
+
+Implemented: version-1 change schema; UUID deduplication; per-device sequence reuse rejection; account/device/shop identity checks; HLC monotonicity; deterministic field projection; retained field losers; overlapping booking and unique-item sale conflict detection; append-only ledger projection; device-prefixed invoice-number helper. Tests exercise reverse delivery order for overlapping bookings and preserve both records.
+
+Not implemented end to end: durable desktop outbox/inbox, automatic triggers, network backoff, sync UI, photo chunks/resume, Windows conflict notifications, signed account propagation, offline disable/reset application, baseline upload/download, or financial conflict-resolution UI. The projection is not the production business database. Its tests do not prove ledger/stock/commission convergence in the live desktop app.
+
+Required next: persist log and projection atomically; authenticate author at receipt; preserve offline bookings instead of dropping them; classify conflicts before committing a baseline; require admin winner/loser decisions plus explicit refund/transfer/credit; record all financial and stock effects in one transaction. Display last-synced banners and availability freshness. Pending account changes must remain visible until each device acknowledges them. Older protocol versions must receive an upgrade response.

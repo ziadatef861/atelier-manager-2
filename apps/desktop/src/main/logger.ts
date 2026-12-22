@@ -1,0 +1,3 @@
+import { appendFileSync, existsSync, renameSync, statSync, rmSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+export function createLogger(userData:string){const dir=join(userData,'logs');mkdirSync(dir,{recursive:true});const file=join(dir,'application.log');return (event:string,code='')=>{try{if(existsSync(file)&&statSync(file).size>1024*1024){for(let i=3;i>=1;i--){const old=`${file}.${i}`;if(i===3&&existsSync(old))rmSync(old);if(i<3&&existsSync(old))renameSync(old,`${file}.${i+1}`);}renameSync(file,`${file}.1`);}appendFileSync(file,`${new Date().toISOString()} ${event.replace(/[^a-zA-Z0-9_.-]/g,'')} ${code.replace(/[^a-zA-Z0-9_.-]/g,'')}\n`);}catch{/* Logging must never interrupt a shop transaction. */}};}

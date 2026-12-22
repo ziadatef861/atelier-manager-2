@@ -1,0 +1,105 @@
+import { _electron as electron } from 'playwright';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+
+const directory = await fs.mkdtemp(path.resolve('.test-data/rental-checkout-'));
+const packaged = process.argv.includes('--packaged');
+const app = await electron.launch({ executablePath: path.resolve(packaged ? 'release/win-unpacked/Atelier Manager.exe' : 'node_modules/electron/dist/electron.exe'), args: packaged ? [] : ['.'], env: { ...process.env, ATELIER_TEST_DATA: directory } });
+const translations = Object.fromEntries(await Promise.all(['en', 'ar'].map(async language => [language, JSON.parse(await fs.readFile(`src/renderer/locales/${language}.json`, 'utf8'))])));
+try {
+ const page = await app.firstWindow(), errors = [];
+ page.on('pageerror', error => errors.push(error.message));
+ await page.waitForFunction(() => !!window.atelier);
+ const call = (action, payload = {}) => page.evaluate(([a, p]) => window.atelier.invoke(a, p), [action, payload]);
+ await call('auth.setup', { name: 'Rental test owner', password: 'Rental-owner-123' });
+ await call('auth.worker', { name: 'Rental worker', password: 'Rental-worker-123' });
+ const category = await call('category.save', { type: 'dress', name_en: 'Dresses', name_ar: 'فساتين' });
+ const customer = await call('customer.save', { name: 'Test customer', phone: '01012345678' });
+ const items = [];
+ for (let index = 1; index <= 4; index++) items.push(await call('item.save', { category_id: category.id, code: `FLAT-${index}`, name_en: `Dress ${index}`, name_ar: `فستان ${index}`, rental_basis: 'night', rental_price: 150000, sale_price: 500000 }));
+ await page.reload();
+ await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1366, 768));
+ let language = 'en';
+ const t = key => translations[language][key];
+ const nav = () => page.getByRole('navigation').getByRole('button', { name: t('nav.orders'), exact: true }).click();
+ const modal = page.getByRole('dialog');
+ const choose = async (label, search) => {
+  const input = modal.getByRole('combobox', { name: t(label), exact: true });
+  await input.fill(search); await modal.getByRole('option').first().click();
+ };
+ const newOrder = async index => {
+  await nav(); await page.getByRole('button', { name: t('orders.add'), exact: true }).click();
+  await choose('common.customer', '010123'); await choose('common.item', items[index].code);
+ };
+ const price = () => modal.getByLabel(t('orders.unitPrice'), { exact: false });
+ const pickup = () => modal.getByLabel(t('catalogue.pickup'), { exact: false });
+ const due = () => modal.getByLabel(t('catalogue.due'), { exact: false });
+ await newOrder(0);
+ const today = await pickup().inputValue();
+ const plusThree = new Date(today + 'T12:00:00Z'); plusThree.setUTCDate(plusThree.getUTCDate() + 3);
+ assert.equal(await due().inputValue(), plusThree.toISOString().slice(0, 10));
+ await pickup().fill('2035-11-10'); assert.equal(await due().inputValue(), '2035-11-13');
+ assert.equal(await price().inputValue(), '1500.00');
+ await due().fill('2035-11-15'); assert.equal(await price().inputValue(), '1500.00');
+ await pickup().fill('2035-11-20'); assert.equal(await due().inputValue(), '2035-11-25');
+ await due().fill('2035-11-21'); assert.equal(await price().inputValue(), '1500.00');
+ await price().fill('1400'); await due().fill('2035-11-23'); assert.equal(await price().inputValue(), '1400');
+ await price().fill('1500');
+ await modal.getByRole('button', { name: t('orders.addLine'), exact: true }).click();
+ assert.equal(await due().nth(1).inputValue(), plusThree.toISOString().slice(0, 10));
+ await modal.getByRole('button', { name: t('orders.removeLine'), exact: true }).last().click();
+ await modal.getByRole('button', { name: t('common.create'), exact: true }).click();
+ await modal.getByRole('button', { name: t('orders.confirm'), exact: true }).click();
+ await modal.getByRole('heading', { name: t('orders.payment'), exact: true }).waitFor();
+ assert.equal(await modal.getByLabel(t('common.amount')).inputValue(), '1500.00');
+ let order = (await call('order.list'))[0];
+ assert.equal(order.status, 'confirmed'); assert.equal(order.paid, 0);
+ assert.equal((await call('order.get', { id: order.id })).ledger.length, 0, 'Opening payment must not post cash');
+ await fs.mkdir('artifacts', { recursive: true }); await page.screenshot({ path: 'artifacts/rental-payment-en.png' });
+ await modal.getByLabel(t('common.amount')).fill('0'); await modal.getByRole('button', { name: t('common.save'), exact: true }).click();
+ await modal.getByRole('alert').waitFor(); assert.equal((await call('order.get', { id: order.id })).paid, 0);
+ await modal.getByLabel(t('common.amount')).fill('500'); await modal.getByRole('button', { name: t('common.save'), exact: true }).click();
+ await modal.getByRole('button', { name: t('orders.payment'), exact: true }).click();
+ assert.equal(await modal.getByLabel(t('common.amount')).inputValue(), '1000.00');
+ await modal.getByLabel(t('common.method')).selectOption('visa');
+ await modal.getByRole('button', { name: t('common.save'), exact: true }).click();
+ await modal.getByRole('button', { name: t('orders.payment'), exact: true }).waitFor();
+ order = await call('order.get', { id: order.id });
+ assert.equal(order.total, 150000); assert.equal(order.balance, 0);
+ assert.deepEqual(order.ledger.map(entry => [entry.amount, entry.method]), [[50000, 'cash'], [100000, 'visa']]);
+ await page.keyboard.press('Escape');
+ // Worker gets the same flat price and the same automatic checkout in Arabic.
+ await call('auth.logout'); await call('auth.login', { role: 'worker', password: 'Rental-worker-123' }); await page.reload();
+ await page.getByRole('button', { name: 'العربية', exact: true }).click(); language = 'ar';
+ await newOrder(1); await pickup().fill('2035-11-10'); assert.equal(await due().inputValue(), '2035-11-13');
+ await due().fill('2035-11-17'); assert.equal(await price().inputValue(), '1500.00'); assert.equal(await price().getAttribute('readonly'), null);
+ await modal.getByRole('button', { name: t('common.create'), exact: true }).click();
+ await modal.getByRole('button', { name: t('orders.confirm'), exact: true }).click();
+ await modal.getByRole('heading', { name: t('orders.payment'), exact: true }).waitFor();
+ assert.equal(await modal.getByLabel(t('common.amount')).inputValue(), '1500.00'); assert.equal(await page.locator('html').getAttribute('dir'), 'rtl');
+ await page.screenshot({ path: 'artifacts/rental-payment-ar.png' });
+ await modal.getByRole('button', { name: t('common.cancel'), exact: true }).click();
+ await modal.getByRole('button', { name: t('orders.payment'), exact: true }).waitFor();
+ const workerOrder = (await call('order.list')).find(value => value.id !== order.id);
+ assert.equal(workerOrder.status, 'confirmed'); assert.equal(workerOrder.paid, 0); assert.equal(workerOrder.balance, 150000);
+ await page.keyboard.press('Escape'); await page.getByRole('button', { name: 'English', exact: true }).click(); language = 'en';
+ const openDraft = async draft => {
+  await page.reload(); await nav(); await page.getByRole('button', { name: `#${draft.id} · ${t('status.draft')}`, exact: true }).click();
+ };
+ // Failed confirmation cannot open checkout or post a payment.
+ const conflict = await call('order.create', { customer_id: customer.id, lines: [{ item_id: items[0].id, kind: 'rental', pickup_date: '2035-11-20', due_date: '2035-11-23' }] });
+ await openDraft(conflict); await modal.getByRole('button', { name: t('orders.confirm'), exact: true }).click();
+ await modal.getByRole('alert').waitFor(); assert.equal(await modal.getByLabel(t('common.amount')).count(), 0);
+ assert.equal((await call('order.get', { id: conflict.id })).status, 'draft');
+ // Mixed sales and rental checkout uses the full confirmed balance once.
+ const mixed = await call('order.create', { customer_id: customer.id, lines: [{ item_id: items[2].id, kind: 'rental', pickup_date: '2035-11-20', due_date: '2035-11-23' }, { item_id: items[3].id, kind: 'sale' }] });
+ await openDraft(mixed); await modal.getByRole('button', { name: t('orders.confirm'), exact: true }).click();
+ await modal.getByRole('heading', { name: t('orders.payment'), exact: true }).waitFor();
+ assert.equal(await modal.getByLabel(t('common.amount')).inputValue(), '6500.00');
+ assert.equal((await call('order.get', { id: mixed.id })).paid, 0);
+ assert.deepEqual(errors, []);
+ const results = { packaged, flatPrice: true, adjustableThreeDayDefault: true, overridesPreserved: true, automaticPayment: true, partialCashAndVisa: true, failedConfirmationSafe: true, mixedOrder: true, workerArabic: true, rendererErrors: errors };
+ await fs.writeFile(`artifacts/rental-checkout-${packaged ? 'packaged' : 'source'}.json`, JSON.stringify(results, null, 2));
+ console.log(JSON.stringify(results));
+} finally { await app.close(); }

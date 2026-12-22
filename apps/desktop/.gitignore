@@ -1,0 +1,11 @@
+node_modules/
+dist/
+build/
+release/
+coverage/
+*.db
+*.db-wal
+*.db-shm
+*.log
+.test-data/
+artifacts/

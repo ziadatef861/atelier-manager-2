@@ -1,0 +1,31 @@
+import {_electron as electron} from 'playwright';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+const directory=await fs.mkdtemp(path.resolve('.test-data/revised-workflows-'));
+const packaged=process.argv.includes('--packaged');
+const app=await electron.launch({executablePath:path.resolve(packaged?'release/win-unpacked/Atelier Manager.exe':'node_modules/electron/dist/electron.exe'),args:packaged?[]:['.'],env:{...process.env,ATELIER_TEST_DATA:directory}});
+try{
+ const page=await app.firstWindow(),errors=[];page.on('pageerror',error=>errors.push(error.message));await page.waitForFunction(()=>!!window.atelier);
+ const call=(action,payload={})=>page.evaluate(([a,p])=>window.atelier.invoke(a,p),[action,payload]);
+ await call('auth.setup',{name:'Owner',password:'Owner-test-123'});await call('auth.worker',{name:'Worker',password:'Worker-test-123'});
+ const category=await call('category.save',{type:'dress',name_en:'Wedding',name_ar:'زفاف'});
+ const item=await call('item.save',{category_id:category.id,code:'TEST-1',name_en:'Test dress',name_ar:'فستان',rental_price:150000,cancellation_fee:25000});
+ const customer=await call('customer.save',{name:'Client',phone:'01012345678'});
+ const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Africa/Cairo'}).format(new Date());
+ let order=await call('order.create',{customer_id:customer.id,lines:[{item_id:item.id,kind:'rental',pickup_date:today,due_date:today}]});order=await call('order.confirm',{id:order.id});
+ await call('auth.logout');await call('auth.login',{role:'worker',password:'Worker-test-123'});await page.reload();
+ const nav=name=>page.getByRole('navigation').getByRole('button',{name,exact:true}).click();
+ await nav('Orders & payments');await page.getByText(order.invoice_no,{exact:true}).click();
+ let modal=page.getByRole('dialog');await modal.getByRole('button',{name:'Edit',exact:true}).click();
+ await modal.getByLabel('Discount (EGP)',{exact:false}).fill('100');await modal.getByLabel('Reason',{exact:false}).fill('Test edit');await modal.getByRole('button',{name:'Save',exact:true}).click();
+ await modal.getByRole('button',{name:'Advance payment (deposit)',exact:true}).click();await modal.getByLabel('Amount (EGP)',{exact:false}).fill('500');await modal.getByRole('button',{name:'Save',exact:true}).click();
+ order=await call('order.get',{id:order.id});assert.equal(order.total,140000);assert.equal(order.paid,50000);assert.equal(order.deposit_held,0);
+ await page.keyboard.press('Escape');await call('auth.logout');await call('auth.login',{role:'admin',password:'Owner-test-123'});await page.reload();await nav('Orders & payments');await page.getByText(order.invoice_no,{exact:true}).click();
+ await modal.getByRole('button',{name:'Cancel order',exact:true}).click();await modal.getByLabel('Reason',{exact:false}).fill('Customer cancelled');await modal.getByRole('button',{name:'Save',exact:true}).click();
+ order=await call('order.get',{id:order.id});assert.equal(order.paid,25000);assert.equal(order.balance,0);
+ await modal.getByRole('button',{name:'Remove payment',exact:true}).first().click();await modal.getByLabel('Reason',{exact:false}).fill('Wrong receipt');await modal.getByRole('button',{name:'Save',exact:true}).click();
+ order=await call('order.get',{id:order.id});assert.equal(order.paid,0);assert.equal(order.balance,0);
+ await page.keyboard.press('Escape');await nav('Reports');await page.getByRole('columnheader',{name:'Customer name',exact:true}).waitFor();await page.getByRole('columnheader',{name:'Customer returns',exact:true}).waitFor();
+ assert.deepEqual(errors,[]);console.log('Revised order editing, advance, cancellation, removal and reports desktop checks passed');
+}finally{await app.close();}

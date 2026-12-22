@@ -1,0 +1,17 @@
+import { canManageShop } from '../../shared/domain';
+import { useState } from 'react';
+import type { PageProps } from '../App';
+import { asRows, dateText, invoke, type Row } from '../api';
+import { useI18n } from '../i18n';
+import { AddButton, Button, DataTable, ErrorNotice, FormModal, Loading, Modal, PageHeader, SearchBox, useData, type FieldDef } from '../ui';
+
+export function Customers({ session, revision, onChanged }: PageProps) {
+  const { t } = useI18n(); const [search, setSearch] = useState(''); const [edit, setEdit] = useState<Row | 'new' | null>(null); const [detail, setDetail] = useState<Row | null>(null); const [archive, setArchive] = useState<Row | null>(null);
+  const result = useData('customer.list', { search }, revision);
+  const fields: FieldDef[] = [{ key: 'name', label: 'common.name', required: true }, { key: 'phone', label: 'common.phone', required: true }, { key: 'event_date', label: 'customers.event', type: 'date', nullable: true }, { key: 'measurements', label: 'customers.measurements', type: 'textarea' }, { key: 'notes', label: 'common.notes', type: 'textarea', wide: true }];
+  return <><PageHeader title={t('customers.title')} subtitle={t('customers.subtitle')}><AddButton onClick={() => setEdit('new')}>{t('customers.add')}</AddButton></PageHeader><div className="filter-bar"><SearchBox value={search} onChange={setSearch} placeholder={t('customers.search')} /></div><section className="panel">{result.loading ? <Loading /> : result.error ? <ErrorNotice error={result.error} retry={result.reload} /> : <DataTable rows={asRows(result.data)} columns={[{ key: 'name', label: t('common.name') }, { key: 'phone', label: t('common.phone'), render: row => <span dir="ltr">{row.phone}</span> }, { key: 'event_date', label: t('customers.event'), render: row => dateText(row.event_date) }, { key: 'notes', label: t('common.notes') }]} onRow={setDetail} />}</section>
+    {edit && <FormModal title={t(edit === 'new' ? 'customers.add' : 'customers.edit')} fields={fields} initial={edit === 'new' ? {} : { ...edit, measurements: edit.measurements?.details ?? Object.entries(edit.measurements??{}).map(([key,value])=>key+': '+value).join('\n') }} onClose={() => setEdit(null)} onSubmit={async values => { await invoke('customer.save', { ...values, measurements:{details:values.measurements??''}, ...(edit === 'new' ? {} : { id: edit.id }) }); onChanged(); setDetail(null); }} />}
+    {detail && !edit && !archive && <Modal title={detail.name} onClose={() => setDetail(null)}><div className="detail-grid"><div><span>{t('common.phone')}</span><strong dir="ltr">{detail.phone}</strong></div><div><span>{t('customers.event')}</span><strong>{dateText(detail.event_date)}</strong></div></div><p>{detail.notes}</p><h3>{t('customers.measurements')}</h3><pre className="record-json">{detail.measurements?.details ?? Object.entries(detail.measurements??{}).map(([key,value])=>key+': '+value).join('\n')}</pre>{canManageShop(session) && <div className="modal-actions"><Button variant="danger" onClick={() => setArchive(detail)}>{t('common.delete')}</Button><Button onClick={() => setEdit(detail)}>{t('common.edit')}</Button></div>}</Modal>}
+    {archive && <FormModal title={t('customers.archive')} hint={t('customers.removeHint')} fields={[{ key: 'reason', label: 'common.reason', required: true, type: 'textarea' }]} onClose={() => setArchive(null)} onSubmit={async values => { await invoke('customer.archive', { id: archive.id, ...values }); onChanged(); setDetail(null); }} />}
+  </>;
+}
